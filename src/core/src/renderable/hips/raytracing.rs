@@ -18,11 +18,19 @@ fn create_vertices_array(proj: &ProjectionType) -> (Vec<f32>, Vec<u16>) {
             // Cast all the double into float
             // simple precision because this buffer
             // is sent to the GPU
-            // Boundary vertices can be just outside the inverse projection's
-            // domain. Keep the inward fallback for those vertices only.
             let pos_world_space = proj
                 .clip_to_world_space(&pos_clip_space)
-                .or_else(|| proj.clip_to_world_space(&(pos_clip_space * 0.99)))
+                .or_else(|| {
+                    let scale = if matches!(proj, ProjectionType::Ait(_)) {
+                        // Allow for rounding in the inverse domain check while
+                        // staying close to the AIT rim in the f32 vertex buffer.
+                        let radius = pos_clip_space.x.hypot(pos_clip_space.y);
+                        (1.0 - 1e-12) / radius
+                    } else {
+                        0.99
+                    };
+                    proj.clip_to_world_space(&(pos_clip_space * scale))
+                })
                 .unwrap();
             [
                 pos_clip_space.x as f32,
@@ -184,6 +192,33 @@ impl RayTracer {
 mod tests {
     use super::*;
     use cgmath::Vector2;
+
+    #[test]
+    fn ait_mesh_samples_the_direction_at_the_rim() {
+        let projection = ProjectionType::Ait(mapproj::pseudocyl::ait::Ait::new());
+        let (vertices, _) = create_vertices_array(&projection);
+        let mut checked = 0;
+        for vertex in vertices.as_chunks::<5>().0 {
+            let clip = Vector2::new(f64::from(vertex[0]), f64::from(vertex[1]));
+            let radius = clip.x.hypot(clip.y);
+            if radius < 0.99999 {
+                continue;
+            }
+
+            // Evaluate just inside the unit disc to allow for rounding in the GPU buffer.
+            let inside = clip * (0.999999 / radius);
+            let expected = projection.clip_to_world_space(&inside).unwrap();
+            for (actual, expected) in vertex[2..].iter().zip([expected.x, expected.y, expected.z]) {
+                assert!(
+                    (f64::from(*actual) - expected).abs() < 5e-5,
+                    "clip {:?}",
+                    clip
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
 
     #[test]
     fn ait_mesh_samples_the_direction_at_each_interior_vertex() {
