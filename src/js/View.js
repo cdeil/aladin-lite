@@ -2032,6 +2032,7 @@ export let View = (function () {
     View.prototype.setFoV = function(fov) {
         this.wasm.setFieldOfView(fov)
         this.updateZoomState();
+        this.requestRedraw();
     }
 
     View.prototype.increaseZoom = function () {
